@@ -21,6 +21,18 @@ docs/PRODUCER.md       how to insert items, plus the exact table/column list
 .github/workflows/     CI: DB tests + site build
 ```
 
+**The front door** (`#/`) is a simple phone app with three tabs. The database and backend are unchanged.
+- *Episode*: one box takes a link from IG, X or YouTube (it goes on the episode, and Grok is asked to read it)
+  or plain words like "a fun fact about Rome" (a job for Grok to go and get). Below it: the rundown in
+  running order, guest, fun fact, quote, and the Grok round trip: **Copy brief**, paste it into Grok,
+  copy Grok's reply, **Paste reply**. Grok's answers show on the topic or under the Grok card.
+- *Ideas*: items not on an episode yet; tap one to put it on the episode.
+- *Record*: a dark, large-type read-out that keeps the screen awake.
+
+Links are research requests (`research_requests`) that the brief already sends Grok and the reply already
+answers; guest and fun fact are `guest_idea` / `fun_fact` items on the episode. Everything older (feed,
+calendar, quote bank, crew board…) is under the menu's **Full prep room** (`#/home`) and opens by its old links.
+
 ## How it fits together
 
 - **Database**: the dedicated Supabase project **`TrueAdamPodcast`** (ref `olzqrpbwayzqyvjeotvz`).
