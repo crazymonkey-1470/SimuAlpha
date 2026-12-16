@@ -134,7 +134,8 @@ export async function addEntry(board: Board, text: string, history = false, summ
   const result = await db.rpc('add_item', {
     ...fields,
     status: 'this_week',
-    ...(history ? { topics: ['history'], item_type: 'note', summary: summary || null } : {}),
+    ...(summary ? { summary } : {}),
+    ...(history ? { topics: ['history'], item_type: 'note' } : {}),
   });
   const duplicate = result.error?.code === '23505' && /^[a-f0-9-]{36}$/.test(result.error.details);
   if (result.error && !duplicate) throw Error(errorText(result.error));
@@ -183,6 +184,8 @@ async function improveTitle(id: string, url: string, title: string) {
 }
 export async function start(previous?: Episode) {
   const plans = (await get(db.from('episodes').select('*').eq('status', 'planning'))) as Episode[];
+  if (previous && !plans.some((p) => p.id === previous.id && p.updated_at === previous.updated_at))
+    throw Error('Episode changed. Review the updated list before finishing.');
   const existing = nextEpisode(
     plans.filter((e) => e.id !== previous?.id),
     today(),
@@ -208,6 +211,8 @@ export async function start(previous?: Episode) {
 }
 export async function finish(board: Board, carry: string[]) {
   const { ep, items } = board;
+  if (carry.some((id) => !items.some((i) => i.id === id)))
+    throw Error('A topic was removed. Cancel and review the updated list.');
   const before = await get(db.from('item_episodes').select('item_id').eq('episode_id', ep.id));
   if (
     before

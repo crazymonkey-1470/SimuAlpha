@@ -43,7 +43,7 @@ test('recorded episodes never receive new items', () => {
   assert.equal(nextEpisode(eps.slice(0, 1), '2026-12-16'), undefined);
 });
 test('recording progress round trips without replacing notes', () => {
-  const progress = { order: ['a', 'b'], covered: ['quote', 'b'] };
+  const progress = { order: ['a', 'b'], covered: ['quote', 'history', 'b'] };
   for (const notes of [null, 'Meeting at 5\n', '<!-- special -->']) {
     const parsed = readNotes(writeNotes(notes, progress));
     assert.deepEqual(parsed, { notes, progress });

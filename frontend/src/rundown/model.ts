@@ -12,7 +12,7 @@ export function readNotes(raw: string | null): { notes: string | null; progress:
     try {
       const v = JSON.parse(raw.slice(start + marker.length, -4));
       const ids = (a: unknown) =>
-        Array.isArray(a) && a.every((x) => typeof x === 'string' && /^[0-9a-f-]+$|^quote$/.test(x));
+        Array.isArray(a) && a.every((x) => typeof x === 'string' && /^(?:[0-9a-f-]+|quote|history)$/.test(x));
       if (ids(v.order) && ids(v.covered))
         return { notes: raw.slice(0, start) || null, progress: { order: v.order, covered: v.covered } };
     } catch {

@@ -3,7 +3,7 @@ import { useApp, href, useLoad } from '../lib';
 import type { ItemCard, QuoteCard, ResearchRequest } from '../types';
 import { supabase as db } from '../supabase';
 import { ApplyGrokReply, BriefGrokButton } from '../components/GrokDesk';
-import { ask, attach, detach, get, linkRequest, changeEpisode, type Board, type useProducer } from './data';
+import { addEntry, ask, attach, detach, get, linkRequest, changeEpisode, type Board, type useProducer } from './data';
 import { safeUrl, isHistory } from './model';
 
 export type Run = (task: () => Promise<unknown>, success?: string) => Promise<boolean>;
@@ -416,7 +416,36 @@ export function Picks({
             </button>
           </form>
           {jobs.map((j) => (
-            <Answer job={j} key={j.id} />
+            <div key={j.id}>
+              <Answer job={j} />
+              {j.response && (
+                <div className="rd-actions">
+                  <button
+                    disabled={busy}
+                    onClick={() => run(() => addEntry(board, j.request.slice(0, 110), false, j.response!))}
+                  >
+                    Add as topic
+                  </button>
+                  {!board.items.some(isHistory) && (
+                    <button
+                      disabled={busy}
+                      onClick={() =>
+                        run(() =>
+                          addEntry(
+                            board,
+                            j.response!.split(/[.!?\n]/)[0].slice(0, 100) || 'History',
+                            true,
+                            j.response!,
+                          ),
+                        )
+                      }
+                    >
+                      Use for history
+                    </button>
+                  )}
+                </div>
+              )}
+            </div>
           ))}
         </>
       )}
