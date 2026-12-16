@@ -1,3 +1,4 @@
+import { readNotes } from '../rundown/model';
 import { useEffect, useState } from 'react';
 import { errorText, supabase } from '../supabase';
 import { formatDay, href, useApp, useLoad } from '../lib';
@@ -95,7 +96,7 @@ export default function ShowSheet({ id }: { id: string }) {
           {ep.recording_date ? formatDay(ep.recording_date) : 'No recording date yet'} · {ordered.length}{' '}
           {ordered.length === 1 ? 'segment' : 'segments'}
         </p>
-        {ep.notes && <p className="sheet-notes">{ep.notes}</p>}
+        {readNotes(ep.notes).notes && <p className="sheet-notes">{readNotes(ep.notes).notes}</p>}
       </header>
 
       {ep.quote_role === 'opener' && quoteBlock}

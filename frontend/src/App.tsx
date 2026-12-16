@@ -86,9 +86,7 @@ function SignedIn({ session }: { session: Session }) {
 
   return (
     <AppContext.Provider value={value}>
-      {/* The front door is the simple app (Episode / Ideas / Record). Every older page still opens by its link,
-          and its menu has "Full prep room" (#/home). */}
-      {head === undefined || head === 'simple' ? <Simple /> : <Layout />}
+      {head === undefined || head === 'simple' || head === 'share' ? <Simple /> : <Layout />}
     </AppContext.Provider>
   );
 }

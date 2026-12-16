@@ -21,17 +21,25 @@ docs/PRODUCER.md       how to insert items, plus the exact table/column list
 .github/workflows/     CI: DB tests + site build
 ```
 
-**The front door** (`#/`) is a simple phone app with three tabs. The database and backend are unchanged.
-- *Episode*: one box takes a link from IG, X or YouTube (it goes on the episode, and Grok is asked to read it)
-  or plain words like "a fun fact about Rome" (a job for Grok to go and get). Below it: the rundown in
-  running order, guest, fun fact, quote, and the Grok round trip: **Copy brief**, paste it into Grok,
-  copy Grok's reply, **Paste reply**. Grok's answers show on the topic or under the Grok card.
-- *Ideas*: items not on an episode yet; tap one to put it on the episode.
-- *Record*: a dark, large-type read-out that keeps the screen awake.
+## Shared rundown
 
-Links are research requests (`research_requests`) that the brief already sends Grok and the reply already
-answers; guest and fun fact are `guest_idea` / `fun_fact` items on the episode. Everything older (feed,
-calendar, quote bank, crew board…) is under the menu's **Full prep room** (`#/home`) and opens by its old links.
+Open `#/` for the next planned episode. Paste a link, add an optional caption alongside it, or type a subject. A star is a crew member’s vote. Ties keep their attachment order. **Reorder** supports dragging and arrows. Choose **By votes** there to return to voting. Opening quote and history always precede discussion. The earlier prep room remains at `#/home`.
+
+In **Recording view**, tap a subject for notes or its number to mark it covered. Each screen keeps its own selection. The first checkmark saves the order and shared progress. Reset progress from the prep menu. **Finish episode** lets you review which items to carry. It creates or reuses a planning episode, copies those attachments before detaching them, then marks the old episode recorded. These are separate requests. If interrupted, check both episodes before retrying. No items are deleted.
+
+The site uses the existing crew session, policies and database. No migration is required. Stars belong to the saved item, so a returning link retains its votes. A history note uses the existing history topic. Shared checkmarks and frozen order use a versioned suffix in episode notes, with optimistic concurrency checks. Normal notes survive recording. Realtime changes prompt fresh authenticated reads with a 12-second polling fallback.
+
+### Grok and link titles
+
+The site queues new links and follow-ups in research_requests. **Grok’s picks → Grok tools** keeps the manual brief and reply flow working on any static host. Replies go to the inbox for crew review. For a bot writing directly, follow docs/GROK.md.
+
+Cloudflare Pages should build from `frontend` with `npm run build`, output `dist`, and publish `functions/` alongside it. Link titles use selected public publishers and oEmbed. Other URLs use a caption, readable URL fallback or research title. Metadata failure leaves the entry intact.
+
+Optional automatic research requires a server-side Pages secret named `XAI_API_KEY` (optional `XAI_MODEL`). Never put a secret in VITE variables. With the secret set, opening the planning episode and adding requests can invoke paid web and X research using the caller’s session. The function sends episode topics, pending requests with links and relevant news to the model. It checks recent suggestions before asking for daily picks. This runs on visits and new work, with no unattended scheduler and no privileged database credentials. No API key is needed for manual briefs.
+
+For iOS Share Sheet setup see **Menu → Share from iPhone**. The shortcut opens `https://simualpha.com/#/share/<URL-encoded input>` for review. Nothing is written until the user taps Add.
+
+Run `node --experimental-strip-types --test tests/*.mjs` and `npm run build` in frontend with current Node 22 or 24.
 
 ## How it fits together
 

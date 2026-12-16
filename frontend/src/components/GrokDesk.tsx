@@ -1,3 +1,5 @@
+import { suggestionsOnly, instructions } from '../rundown/pitches';
+import { readNotes } from '../rundown/model';
 import { useState } from 'react';
 import { errorText, supabase } from '../supabase';
 import { copyText, href, useApp } from '../lib';
@@ -14,14 +16,7 @@ const KIND_LABEL: Record<GrokResult['kind'], string> = {
   show_notes: 'Show notes',
 };
 
-const DAILY_TASK = `YOUR TASK
-1. Read "episode": its items and what it "still_needs".
-2. From "news", choose the strongest candidates. Prefer stories several outlets covered ("outlets"), follow each host's tastes in "hosts" (likes, more_like, not_interested), and skip anything in "covered_recently".
-3. Check each pick against its original source before you include it. If you can't verify something, leave it out.
-4. Answer every entry in "research", with sources.
-5. If the episode's quote doesn't fit its theme, propose a better one. Mark it verified only if you checked the exact wording against the source you cite.
-6. Save anything you learned about the show or a host as a memory.
-7. "mailbag" holds listener questions. If one is good, add it as an item of type "note".`;
+const DAILY_TASK = instructions + ' Propose picks and openers using the news and recent coverage in this brief.';
 
 const SHOW_NOTES_TASK = `YOUR TASK
 This episode has been recorded. From its planned items and talking points below (you have not heard the recording, so say nothing that isn't in them), draft:
@@ -39,16 +34,14 @@ Reply with ONE JSON object inside a \`\`\`json block:
   return `REPLY FORMAT
 Reply with ONE JSON object inside a \`\`\`json block, then a short plain-English summary of your picks. Every key is optional; leave out what you don't need.
 {
-  "items": [{"title": "", "url": "", "source": "", "published_at": "YYYY-MM-DD", "summary": "2-3 plain sentences", "talking_points": ["a question the hosts can argue about?"], "topics": ["religion"], "type": "article", "status": "this_week", "attach": true}],
+  "items": [{"title": "", "url": "", "source": "", "published_at": "YYYY-MM-DD", "summary": "2-3 plain sentences", "talking_points": ["a question the hosts can argue about?"], "topics": ["religion"], "type": "article", "status": "inbox", "attach": false}],
   "research": [{"id": "<id from research>", "answer": "key numbers first, 2-6 sentences", "sources": ["https://…"]}],
   "reads": [{"url": "", "title": "", "summary": "what you verified", "key_points": [""], "sources": ["https://primary-source"], "verdict": "solid"}],
   "memories": [{"content": "one fact that makes sense on its own", "kind": "preference", "about": "<crew name; leave out for the whole show>", "importance": 6}],
-  "quote": {"text": "", "author": "", "source": "book and chapter, speech and date, or verse and translation", "context": "", "questions": ["", ""], "topics": ["motivation"], "verified": true, "role": "opener"},
-  "nominate": ["<id, link or exact title of an inbox item to move to This week>"],
-  "attach": ["<id, link or exact title of an item to put on the episode>"]
+  "quote": {"text": "", "author": "", "source": "book and chapter, speech and date, or verse and translation", "context": "", "questions": ["", ""], "topics": ["motivation"], "verified": true, "role": "opener"}
 }
 - "type": article, video, note, fun_fact, guest_idea (add "guest_name" and "why_them") or topic_idea.
-- "status": inbox or this_week. "attach": true puts the item on the episode.
+- "status": inbox. Keep "attach" false.
 - "verdict": solid, thin, misleading, opinion or paywalled.
 - "kind": preference, fact, event, instruction or reflection. "role": opener or closer.
 - "topics" must come from: ${topicSlugs.join(', ')}.
@@ -57,11 +50,13 @@ Reply with ONE JSON object inside a \`\`\`json block, then a short plain-English
 
 /** The text to paste into Grok: role, task, reply format and the data. */
 export function buildBrief(data: unknown, topicSlugs: string[], showNotesOnly = false): string {
+  const brief = structuredClone(data) as { episode?: { notes?: string | null } };
+  if (typeof brief?.episode?.notes === 'string') brief.episode.notes = readNotes(brief.episode.notes).notes;
   return [
     'You are Grok, research producer for The True Adam Podcast (hosts Freddy, Stew and Mike). This is the brief from the crew’s prep room.',
     showNotesOnly ? SHOW_NOTES_TASK : DAILY_TASK,
     replyFormat(topicSlugs, showNotesOnly),
-    'BRIEF (JSON)\n' + JSON.stringify(data),
+    'BRIEF (JSON)\n' + JSON.stringify(brief),
   ].join('\n\n');
 }
 
@@ -71,7 +66,7 @@ export function parseGrokReply(text: string): unknown {
   const candidates = [fenced, text.slice(text.indexOf('{'), text.lastIndexOf('}') + 1)].filter((c): c is string => !!c && c.includes('{'));
   for (const c of candidates) {
     try {
-      const v = JSON.parse(c.trim().replace(/[“”]/g, '"'));
+      const v = JSON.parse(c.trim());
       if (v && typeof v === 'object' && !Array.isArray(v)) return v;
     } catch {
       /* try the next candidate */
@@ -93,7 +88,7 @@ export function ApplyGrokReply({ episodeId, onApplied, placeholder }: { episodeI
     setReport(null);
     let reply: unknown;
     try {
-      reply = parseGrokReply(text);
+      reply = suggestionsOnly(parseGrokReply(text));
     } catch (e) {
       return setErr((e as Error).message);
     }

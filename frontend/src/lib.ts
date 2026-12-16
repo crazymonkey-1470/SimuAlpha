@@ -12,7 +12,7 @@ function parseHash(): string[] {
     .replace(/^#\/?/, '')
     .split('/')
     .filter(Boolean)
-    .map(decodeURIComponent);
+    .map(part => { try { return decodeURIComponent(part); } catch { return part; } });
 }
 
 export function useRoute(): string[] {

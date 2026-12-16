@@ -16,9 +16,7 @@ Everything lives in one Supabase (Postgres) database that the crew's website rea
 remove duplicates, sort stories by topic and track what the crew likes. Your work is judgement:
 pick, verify, explain, remember.
 
-**Success each week:** the next episode has 3 or more strong discussion items with talking
-points, a fun fact, a guest idea and a quote of the show. Every research request gets a
-sourced answer, and nothing you say is unverified.
+**Weekly format** — One opening quote, one historical story, then free discussion. The crew chooses the lineup. Keep suggestions separate in the inbox until a host accepts them. Answer research requests with sources.
 
 ## 2. The crew
 
@@ -126,14 +124,8 @@ select save_read('<url>', '<2-4 sentence verified summary>',
 -- 6. Before pitching, check it hasn't aired or isn't already waiting in the prep room.
 select * from covered_before('<headline>', '<url>');   -- kind: aired / prep / news (when it first hit the news)
 
--- Put winners in the prep room (duplicate links are rejected and point to the existing item).
-select add_item(title => '…', url => '…', source => '…', summary => '2-3 plain sentences',
-                talking_points => array['A question the hosts can argue about?', '…', '…'],
-                topics => array['religion'], status => 'this_week');
-select add_item(title => 'Octopuses have three hearts', item_type => 'fun_fact',
-                summary => '…', source => '<where it is documented>', status => 'this_week');
-select add_item(title => 'Guest: …', item_type => 'guest_idea', guest_name => '…',
-                why_them => '…', topics => array['working-out'], status => 'inbox');
+-- Pitch via apply_grok_reply so the site recognizes Grok's work. See section 6.
+-- Never attach items, change the episode quote or edit the hosts' order and progress.
 
 -- 7. Answer research requests (shows on the site labelled "Grok").
 select answer_research('<request id>', '<answer: key numbers first, 2-6 sentences>',
@@ -154,29 +146,13 @@ select * from item_cards where status = 'this_week';         -- what's nominated
 select * from quote_cards order by used_count, author;        -- quote bank, least used first
 ```
 
-**Checklist for the next episode:**
-1. **Discussion items:** 3 or more `this_week`, each with 3 talking points that start an
-   argument rather than a lecture.
-2. **Fun fact:** one `fun_fact`, true, surprising and sourced.
-3. **Guest idea:** one `guest_idea` with `why_them`.
-4. **Attach the items** to the episode:
-   `insert into item_episodes (item_id, episode_id) values ('…', '…');`
-5. **Quote of the show:** every episode gets one automatically. To pick one that fits the
-   theme better, use `select swap_quote('<episode id>');`, or add a new one:
-   ```sql
-   select add_quote(quote => 'Watch ye, stand fast in the faith, quit you like men, be strong.',
-                    author => '1 Corinthians 16:13', source => 'King James Version (1611)',
-                    context => 'Paul''s closing charge to the church at Corinth.',
-                    questions => array['What does "act like men" mean today?', 'Where do you need to stand fast?'],
-                    topics => array['religion', 'motivation'], verified => true,
-                    episode_id => '<episode id>', role => 'opener');   -- or 'closer'
-   ```
-6. **Running order:** `select set_running_order('<episode id>', array['<item id>', …]::uuid[]);`
-   sets the order on the show sheet. Lead with the strongest story; fun fact and guest idea last.
-7. **After recording:** the crew mark the episode Recorded, which marks its items `used`. Then
-   draft the show notes (description, the stories with source links, 3–5 clip ideas).
-8. **Mailbag:** `select id, name, location, question from listener_questions where status = 'new';`
-   A good one becomes a note with `select question_to_item('<question id>');`.
+Pitch only two or three timely discussion topics with sources and a question. Skip repeats.
+For the opening, suggest a sourced quote and a historical story that takes 60–90 seconds to read.
+Save the story as a note tagged history with the narrative in summary and the transition question in talking_points.
+For a quote suggestion use a note with quote set to the text, source set to the author and the citation in summary.
+Keep every pitch in inbox with attach false. The hosts select the opener, accept pitches and arrange the show themselves.
+For link requests start with a short Title line, then give the facts, counterargument and questions.
+After recording, generate show notes only if requested.
 
 **Saving several things at once** (with or without database access): one JSON object, the same
 format the site's brief asks for. With database access, run it yourself:
@@ -185,14 +161,11 @@ format the site's brief asks for. With database access, run it yourself:
 select apply_grok_reply('{
   "items": [{"title": "…", "url": "https://…", "source": "…", "summary": "2-3 plain sentences",
              "talking_points": ["A question the hosts can argue about?"], "topics": ["religion"],
-             "status": "this_week", "attach": true}],
+             "status": "inbox", "attach": false}],
   "research": [{"id": "<request id>", "answer": "…", "sources": ["https://…"]}],
   "reads": [{"url": "https://…", "title": "…", "summary": "what you verified", "key_points": ["…"],
              "sources": ["https://primary-source"], "verdict": "solid"}],
   "memories": [{"content": "Stew wants the original study.", "kind": "preference", "about": "Stew", "importance": 7}],
-  "quote": {"text": "…", "author": "…", "source": "…", "verified": true, "role": "opener"},
-  "nominate": ["<id, link or exact title>"],
-  "attach": ["<id, link or exact title>"],
   "show_notes": {"description": "…", "notes": "…", "clips": ["…"]}
 }'::jsonb);   -- the next planning episode; pass '<episode id>' as a second argument to choose one
 ```

@@ -1,3 +1,4 @@
+import { readNotes, writeNotes } from '../rundown/model';
 import { useEffect, useState } from 'react';
 import { errorText, supabase } from '../supabase';
 import { href, navigate, useApp, useLoad } from '../lib';
@@ -73,7 +74,7 @@ export default function EpisodePage({ id }: { id: string }) {
   useEffect(() => {
     if (ep && !dirty)
       setDraft({
-        title: ep.title, recording_date: ep.recording_date ?? '', status: ep.status, notes: ep.notes ?? '',
+        title: ep.title, recording_date: ep.recording_date ?? '', status: ep.status, notes: readNotes(ep.notes).notes ?? '',
         watch_url: ep.watch_url ?? '', listen_url: ep.listen_url ?? '', show_notes: ep.show_notes ?? '',
       });
   }, [ep, dirty]);
@@ -108,12 +109,12 @@ export default function EpisodePage({ id }: { id: string }) {
           title: draft.title.trim() || ep.title,
           recording_date: draft.recording_date || null,
           status: draft.status,
-          notes: draft.notes.trim() || null,
+          notes: writeNotes(draft.notes.trim() || null, draft.status === 'planning' ? readNotes(ep.notes).progress : null),
           watch_url: link(draft.watch_url),
           listen_url: link(draft.listen_url),
           show_notes: draft.show_notes.trim() || null,
         })
-        .eq('id', id),
+        .eq('id', id).eq('updated_at',ep.updated_at).select('id').single(),
       () => {
         setDirty(false);
         reloadEpisodes();
