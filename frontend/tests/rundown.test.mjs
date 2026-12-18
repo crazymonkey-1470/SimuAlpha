@@ -1,3 +1,5 @@
+import { brief, readReply, savedPlan, planRow } from '../src/rundown/organize.js';
+import { renameEpisode, episodeNumber, nextNumber } from '../src/rundown/episodes.js';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { arrange, nextEpisode, parseEntry, readNotes, writeNotes, safeUrl } from '../src/rundown/model.ts';
@@ -33,14 +35,65 @@ test('votes sort, manual order wins, recording order stays steady, history leads
   );
   assert.deepEqual(ids([], ['3', '1']), ['3', '1', '4']);
 });
-test('recorded episodes never receive new items', () => {
+test('numbered prep starts at 3 and only advances when recorded', () => {
   const eps = [
-    { id: 'c', status: 'recorded' },
-    { id: 'b', recording_date: '2026-12-18', status: 'planning' },
-    { id: 'a', recording_date: '2026-12-17', status: 'planning' },
+    { title: 'Episode 1', status: 'recorded' },
+    { title: 'Episode 2', status: 'planning' },
+    { title: 'Draft', status: 'planning' },
+    { title: 'Episode 4', status: 'planning' },
+    { title: 'True Adam Podcast - Ep. #003 — Christmas', status: 'planning', created_at: '2026-12-02', id: 'first' },
+    { title: 'Episode 3', status: 'planning', created_at: '2026-12-03', id: 'second' },
   ];
-  assert.equal(nextEpisode(eps, '2026-12-16').id, 'a');
-  assert.equal(nextEpisode(eps.slice(0, 1), '2026-12-16'), undefined);
+  assert.equal(nextNumber([]), 3);
+  assert.equal(nextEpisode(eps.slice(0, 4)), undefined);
+  assert.equal(nextEpisode(eps).id, 'first');
+  assert.equal(renameEpisode('Episode 3', 'Episode 5 - Family'), 'Episode 3 — Family');
+  assert.equal(episodeNumber('Episode 31'), 31);
+  eps[4].status = 'recorded';
+  assert.equal(nextEpisode(eps).title, 'Episode 4');
+  eps[3].status = 'published';
+  assert.equal(nextNumber(eps), 5);
+});
+test('link sharing cleans tracking and preserves content and captions', () => {
+  assert.equal(parseEntry('https://youtu.be/test?t=65&si=share').url, 'https://youtu.be/test?t=65');
+  assert.equal(parseEntry('https://instagram.com/reel/123/?igsh=track').url, 'https://instagram.com/reel/123/');
+  assert.equal(
+    parseEntry('Look at this https://x.com/user/status/123?s=20&t=test').url,
+    'https://x.com/user/status/123',
+  );
+  assert.equal(parseEntry('https://youtube.com.example/test').source, 'youtube.com.example');
+});
+test('Grok proposes the flow, with votes, manual order and recording respected', () => {
+  const items = ['1', '2', '3'].map((id) => ({
+    id,
+    title: id,
+    topics: [],
+    highlight_count: id === '2' ? 1 : 0,
+    created_at: id,
+  }));
+  const input = brief({ id: 'e', title: 'Episode 3' }, items, []);
+  const data = {
+    revision: input.revision,
+    discussion: [{ id: '3' }, { id: '3' }, { id: '1' }, { id: '2' }, { id: 'alien' }],
+    quote: { text: 'No source', author: 'Test', url: 'javascript:alert(1)' },
+    history: { title: 'A story', text: 'Once', url: 'https://example.org/' },
+    attach: ['3'],
+  };
+  const { plan } = readReply(JSON.stringify(data), input);
+  assert.equal(plan.quote, null);
+  assert.equal(plan.history.title, 'A story');
+  assert.equal(plan.attach, undefined);
+  const ids = plan.discussion.map((x) => x.id);
+  assert.deepEqual(ids, ['3', '1', '2']);
+  const flow = (links, order) => arrange(items, links, order, ids).topics.map((x) => x.id);
+  assert.deepEqual(flow([]), ['2', '3', '1']);
+  assert.deepEqual(flow([{ item_id: '1', position: 1 }]), ['1', '2', '3']);
+  assert.deepEqual(flow([], ['3', '2', '1']), ['3', '2', '1']);
+  assert.throws(() => readReply(JSON.stringify({ ...data, discussion: [{ id: '1' }] }), input));
+  const row = planRow('e', plan, 'Grok');
+  assert.deepEqual(savedPlan([row], input), plan);
+  items[0].title = 'New idea';
+  assert.equal(savedPlan([row], brief({ id: 'e', title: 'Episode 3' }, items, [])), null);
 });
 test('recording progress round trips without replacing notes', () => {
   const progress = { order: ['a', 'b'], covered: ['quote', 'history', 'b'] };
@@ -82,20 +135,38 @@ test('title lookup does not follow arbitrary user-supplied hosts', async (t) => 
 });
 test('automated research cannot attach pitches or answer unrelated requests', async (t) => {
   const episode = '11111111-2222-3333-4444-555555555555';
-  let saved;
+  let saved, stored;
   t.mock.method(globalThis, 'fetch', async (url, options) => {
     if (url.endsWith('/is_member')) return Response.json(true);
-    if (url.includes('episodes?')) return Response.json([{ id: episode }]);
-    if (url.includes('research_queue?')) return Response.json([{ id: 'expected' }]);
-    if (url.includes('items?')) return Response.json([]);
-    if (url.endsWith('/grok_brief')) return Response.json({ today: 'today', news: [], episode: { items: [] } });
+    if (url.includes('episodes?')) return Response.json([{ id: episode, title: 'Episode 3' }]);
+    if (url.includes('item_cards?'))
+      return Response.json([
+        { id: 'a', title: 'An idea', topics: [], url: 'https://example.org/article', added_by_name: 'PRIVATE' },
+      ]);
+    if (url.includes('research_requests?status='))
+      return Response.json([
+        { id: 'expected', status: 'open', episode_id: episode, item_id: 'a', request: 'Summarize' },
+        { id: 'extra', status: 'open', episode_id: episode, item_id: 'removed' },
+      ]);
+    if (url.includes('research_requests?episode_id')) return Response.json([]);
+    if (url.endsWith('/research_requests')) {
+      stored = JSON.parse(options.body);
+      return Response.json([stored]);
+    }
     if (url.startsWith('https://api.x.ai/')) {
       assert.ok(!JSON.stringify(options).includes('private-session'));
+      assert.ok(!options.body.includes('PRIVATE'));
+      const input = JSON.parse(JSON.parse(options.body).input[1].content);
+      assert.deepEqual(input.episode, { preparing: 'Episode 3', completedThrough: 'Episode 2' });
+      assert.equal(input.ideas[0].url, 'https://example.org/article');
+      assert.equal(input.research.length, 1);
       const text = JSON.stringify({
+        revision: input.revision,
+        discussion: [{ id: 'a', question: 'Why?' }],
         items: [{ title: 'A', url: 'https://example.org', attach: true }],
         attach: ['b'],
         research: [
-          { id: 'expected', answer: 'yes' },
+          { id: 'expected', answer: 'yes', sources: ['https://example.org/', 'javascript:alert(0)'] },
           { id: 'extra', answer: 'no' },
         ],
       });
@@ -117,6 +188,9 @@ test('automated research cannot attach pitches or answer unrelated requests', as
     saved.reply.research.map((a) => a.id),
     ['expected'],
   );
-  assert.equal(saved.reply.items[0].attach, false);
+  assert.equal(saved.reply.items, undefined);
+  assert.deepEqual(saved.reply.research[0].sources, ['https://example.org/']);
+  assert.equal(stored.episode_id, episode);
+  assert.equal(JSON.parse(stored.response).discussion[0].question, 'Why?');
   assert.equal(saved.reply.attach, undefined);
 });

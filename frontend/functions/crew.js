@@ -6,7 +6,12 @@ export async function crew(request) {
   async function query(path, body) {
     const response = await fetch('https://olzqrpbwayzqyvjeotvz.supabase.co/rest/v1/' + path, {
       method: body ? 'POST' : 'GET',
-      headers: { authorization, apikey, 'content-type': 'application/json' },
+      headers: {
+        authorization,
+        apikey,
+        ...(path === 'research_requests' && body ? { Prefer: 'return=representation' } : {}),
+        'content-type': 'application/json',
+      },
       redirect: 'error',
       body: body ? JSON.stringify(body) : undefined,
     });

@@ -1,16 +1,6 @@
 # True Adam Podcast: prep site
 
-A private, shared newsroom for Freddy, Stew and Mike for the week between episodes. It has
-topic tabs, saved articles with summaries and talking points, a "this week" pile, episode
-planning, and comments. The producer fills it from the database side; the hosts browse,
-add their own finds, comment, and mark items used.
-
-**Look:** a Renaissance reading room. Plaster ground, fresco pigments (lapis, vermilion,
-terre verte, old gold), gilt frames, Roman capitals (Cinzel) for labels and buttons, and
-Garamond for reading (Cormorant Garamond for titles, EB Garamond for body). Summaries
-open with a red drop cap, and talking points carry red Roman numerals. The Home and
-sign-in pages are headed by Michelangelo's *Creation of Adam* (public domain, Wikimedia
-Commons): the hands on phones, both figures on wider screens.
+The crew share a whiteboard, an ordered episode plan and personal account settings. The sign-in page retains the show’s artwork. The board and rundown use a compact layout for phones and tablets.
 
 ```
 frontend/              the site: Vite + React + supabase-js, static, mobile-first (Cloudflare Pages)
@@ -23,7 +13,9 @@ docs/PRODUCER.md       how to insert items, plus the exact table/column list
 
 ## Shared rundown
 
-Open `#/` for the next planned episode. Paste a link, add an optional caption alongside it, or type a subject. A star is a crew member’s vote. Ties keep their attachment order. **Reorder** supports dragging and arrows. Choose **By votes** there to return to voting. Opening quote and history always precede discussion. The earlier prep room remains at `#/home`.
+**Whiteboard** collects text ideas, articles, videos and social links. A caption can go beside the URL. The board shows newest additions first. Open a card for research, editing or shared notes. Stars count as crew votes.
+
+**Episode** starts with the opening quote and history, then sorts topics by votes. Grok orders ties when a current plan exists. Otherwise ties keep their attachment order. **Reorder** supports dragging and arrows. Choose **By votes** to resume automatic ordering. Episodes 1 and 2 are complete. The app reuses or creates Episode 3, then advances after each numbered recording. Older drafts stay untouched.
 
 In **Recording view**, tap a subject for notes or its number to mark it covered. Each screen keeps its own selection. The first checkmark saves the order and shared progress. Reset progress from the prep menu. **Finish episode** lets you review which items to carry. It creates or reuses a planning episode, copies those attachments before detaching them, then marks the old episode recorded. These are separate requests. If interrupted, check both episodes before retrying. No items are deleted.
 
@@ -31,13 +23,13 @@ The site uses the existing crew session, policies and database. No migration is 
 
 ### Grok and link titles
 
-The site queues new links and follow-ups in research_requests. **Grok’s picks → Grok tools** keeps the manual brief and reply flow working on any static host. Replies go to the inbox for crew review. For a bot writing directly, follow docs/GROK.md.
+New links queue a breakdown. With automatic research off, use **Episode → Organize with Grok** to copy the prompt, open Grok, and paste its JSON reply. An individual link also supports a plain-text reply. The app validates the board revision and IDs before saving a shared plan as a completed research request. Only answers for open requests attached to board items go to the existing research RPC. The plan never attaches new items or overwrites crew choices.
 
 Cloudflare Pages should build from `frontend` with `npm run build`, output `dist`, and publish `functions/` alongside it. Link titles use selected public publishers and oEmbed. Other URLs use a caption, readable URL fallback or research title. Metadata failure leaves the entry intact.
 
-Optional automatic research requires a server-side Pages secret named `XAI_API_KEY` (optional `XAI_MODEL`). Never put a secret in VITE variables. With the secret set, opening the planning episode and adding requests can invoke paid web and X research using the caller’s session. The function sends episode topics, pending requests with links and relevant news to the model. It checks recent suggestions before asking for daily picks. This runs on visits and new work, with no unattended scheduler and no privileged database credentials. No API key is needed for manual briefs.
+Optional automatic research requires a server-side Pages secret named `XAI_API_KEY` (optional `XAI_MODEL`). Never put a secret in VITE variables. With the secret set, opening the planning episode and adding requests can invoke paid web and X research using the caller’s session. The function sends the episode number and title, board IDs, titles, links, summaries, history flags and up to five pending research questions per call. It skips completed plans unless research is outstanding. This runs on visits and new work, with no unattended scheduler and no privileged database credentials. No API key is needed for manual briefs.
 
-For iOS Share Sheet setup see **Menu → Share from iPhone**. The shortcut opens `https://simualpha.com/#/share/<URL-encoded input>` for review. Nothing is written until the user taps Add.
+For iOS Share Sheet setup see **Account → Share from iPhone**. The shortcut opens `https://simualpha.com/#/share/<URL-encoded input>` for review. Nothing is written until the user taps Add.
 
 Run `node --experimental-strip-types --test tests/*.mjs` and `npm run build` in frontend with current Node 22 or 24.
 
@@ -99,15 +91,10 @@ the source inbox (feed parsing, duplicate stories, feedback, read-once store, di
 
 ## Site map
 
-| Route | What |
+| Route | View |
 |---|---|
-| `#/` | Globe hero with the next recording, **This week** pile (flags a missing fun fact or guest), latest inbox |
-| `#/t/<slug>` | Topic tab: inbox + this week, used, archived, all |
-| `#/i/<id>` | One item with comments (shareable link) |
-| `#/add` | Add an item (article, video, note, fun fact, guest idea) |
-| `#/episodes`, `#/e/<id>` | Episode ideas: attach items, checklist (date, guest, fun fact, 3+ discussion items), mark all used |
-| `#/feed` | Source inbox (fresh headlines from trusted feeds, grouped by story; Discuss / More like this / Not interested), plus Starred and Pitches |
-| `#/sources` | The RSS/Atom sources, their health, and (producer) add, pause, remove, fetch now |
-| `#/research` | Grok research queue (ask, copy prompt for Grok, paste answers) and Grok's show memory |
-| `#/search/<q>` | Search titles, summaries, sources |
-| `#/account` | Display name, password, "What Grok knows about you", sign out |
+| #/ | Whiteboard |
+| #/episode | Next episode and recording controls |
+| #/account | Display name, password, sharing help, notifications, saved preferences and sign out |
+
+The public listener question form remains at #/ask.

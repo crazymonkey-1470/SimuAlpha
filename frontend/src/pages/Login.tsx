@@ -30,7 +30,7 @@ export default function Login() {
         <h1 className="wordmark-hero">TRUE·ADAM</h1>
         <LozengeRule width={180} />
         <p className="motto">Reclaiming manhood as God calls men to be.</p>
-        <p className="tagline">Your shared list for the next episode.</p>
+        <p className="tagline">Your shared whiteboard for the next episode.</p>
         <form onSubmit={submit} className="stack login-form">
           <label>
             Email

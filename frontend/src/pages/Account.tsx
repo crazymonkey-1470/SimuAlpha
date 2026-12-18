@@ -55,32 +55,54 @@ export default function Account() {
       <form onSubmit={savePassword} className="stack">
         <label>
           New password
-          <input type="password" autoComplete="new-password" minLength={8} value={password} onChange={(e) => setPassword(e.target.value)} />
+          <input
+            type="password"
+            autoComplete="new-password"
+            minLength={8}
+            value={password}
+            onChange={(e) => setPassword(e.target.value)}
+          />
         </label>
         <button disabled={password.length < 8}>Change password</button>
       </form>
       {msg && <p className={msg.ok ? 'success' : 'error'}>{msg.text}</p>}
 
-      <PushSettings />
-
-      <section className="memory-section">
-        <h2>
-          <span>
-            What Grok <em>knows</em> about you
-          </span>
-        </h2>
-        <p className="hint">
-          Grok reads this before it answers you, and adds to it as it learns. Only you and the producer can see it.
+      <details>
+        <summary>Share from iPhone</summary>
+        <p>
+          In Shortcuts, create “Add to True Adam”. Turn on Show in Share Sheet for URLs. URL Encode the Shortcut Input.
+          Add a URL action with <b>https://simualpha.com/#/share/</b> followed by the encoded result. Finish with Open
+          URLs. Tap Add on the board to save.
         </p>
-        <MemoryForm aboutMe onDone={mem.reload} />
-        {mem.error && <p className="error">{mem.error}</p>}
-        {mem.data && (mem.data as MemoryCard[]).length === 0 && <p className="empty">Nothing yet. Tell Grok what you’re into.</p>}
-        <div className="memory-list">
-          {((mem.data ?? []) as MemoryCard[]).map((m) => (
-            <MemoryRow key={m.id} m={m} onChange={mem.reload} showSubject={false} />
-          ))}
-        </div>
-      </section>
+      </details>
+      <details>
+        <summary>Notifications</summary>
+        <PushSettings />
+      </details>
+      <details>
+        <summary>Saved preferences</summary>
+
+        <section className="memory-section">
+          <h2>
+            <span>
+              What Grok <em>knows</em> about you
+            </span>
+          </h2>
+          <p className="hint">
+            Only you and the producer can see these notes. The whiteboard organizer uses shared topics only.
+          </p>
+          <MemoryForm aboutMe onDone={mem.reload} />
+          {mem.error && <p className="error">{mem.error}</p>}
+          {mem.data && (mem.data as MemoryCard[]).length === 0 && (
+            <p className="empty">Nothing yet. Tell Grok what you’re into.</p>
+          )}
+          <div className="memory-list">
+            {((mem.data ?? []) as MemoryCard[]).map((m) => (
+              <MemoryRow key={m.id} m={m} onChange={mem.reload} showSubject={false} />
+            ))}
+          </div>
+        </section>
+      </details>
 
       <button className="danger" onClick={() => supabase.auth.signOut()}>
         Sign out

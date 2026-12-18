@@ -1,22 +1,25 @@
+import Account from './Account';
+import { Organizer } from '../rundown/Organizer';
+import { LinkBox, SourceMark } from '../rundown/LinkBox';
+import { episodeNumber, subtitle, renameEpisode } from '../rundown/episodes.js';
 import { useEffect, useState, useRef, type ReactNode } from 'react';
 import { supabase as db } from '../supabase';
-import { formatDay, href, useApp, useRoute } from '../lib';
+import { formatDay, useApp, useRoute } from '../lib';
 import { MenuIcon, MicIcon, StarIcon, CheckIcon } from '../components/Icons';
 import type { ItemCard } from '../types';
 import {
   addEntry,
-  ask,
   changeEpisode,
   finish,
   get,
   setProgress,
-  start,
+  breakdownFor,
   useBoard,
   useProducer,
   type Board,
 } from '../rundown/data';
-import { arrange, readNotes } from '../rundown/model';
-import { Picks, QuoteDetails, TopicDetails, toggleStar, type Run } from '../rundown/Details';
+import { arrange, readNotes, breakdownTitle, isHistory } from '../rundown/model';
+import { Source, QuoteDetails, TopicDetails, toggleStar, type Run } from '../rundown/Details';
 
 function useAwake(active: boolean) {
   useEffect(() => {
@@ -48,7 +51,11 @@ function useAwake(active: boolean) {
 
 export default function Simple() {
   const { board, refresh, error } = useBoard();
-  const { reloadEpisodes } = useApp();
+  const { reloadEpisodes, episodes } = useApp();
+  const current = board?.ep.id;
+  useEffect(() => {
+    if (current && !episodes.some((e) => e.id === current)) reloadEpisodes();
+  }, [current]);
   const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState('');
   const [problem, setProblem] = useState('');
@@ -86,26 +93,9 @@ export default function Simple() {
       ) : (
         <main className="rd-main">
           <span className="rd-word">TRUE ADAM</span>
-          <h1>Next episode</h1>
-          {board === null ? (
-            <button
-              className="rd-solid"
-              disabled={busy}
-              onClick={() =>
-                run(async () => {
-                  await start();
-                  reloadEpisodes();
-                })
-              }
-            >
-              Start the next episode
-            </button>
-          ) : (
-            !error && <p>Loading…</p>
-          )}
-          <p>
-            <a href={href('episodes')}>Episodes</a> · <a href={href('account')}>Account</a>
-          </p>
+          <h1>Whiteboard</h1>
+          {!error && <p>Loading…</p>}
+          {error && <Account />}
         </main>
       )}
       {problem || error ? (
@@ -143,18 +133,29 @@ function Rundown({
   busy: boolean;
 }) {
   const { me, reloadEpisodes } = useApp();
-  const producer = useProducer(board, refresh);
   const { ep, items, links, quote } = board;
   const [head, ...args] = useRoute();
+  useEffect(() => {
+    document.title =
+      'True Adam · ' +
+      (head === 'episode' ? 'Episode ' + episodeNumber(ep.title) : head === 'account' ? 'Account' : 'Whiteboard');
+  }, [head, ep.title]);
   const shared = head === 'share' ? args.join('/') : '';
-  const [text, setText] = useState(shared);
+  const number = episodeNumber(ep.title);
+  const [reveal, setReveal] = useState('');
   const [active, setActive] = useState('');
   const [menu, setMenu] = useState(false);
-  const [picks, setPicks] = useState(false);
+  const whiteboard = head !== 'episode' && head !== 'account';
   const [sorting, setSorting] = useState(false);
   const [draft, setDraft] = useState<string[]>([]);
   const [session, setSession] = useState<string[] | null>(null);
-  const recording = !!session;
+  const recording = !!session && head === 'episode';
+  const producer = useProducer(board, refresh, recording);
+  const { plan } = producer;
+  const dates = new Map(links.map((l) => [l.item_id, l.created_at]));
+  const newest = [...items].sort((a, b) =>
+    (dates.get(b.id) ?? b.created_at).localeCompare(dates.get(a.id) ?? a.created_at),
+  );
   const [zoom, setZoom] = useState(() => Number(localStorage.getItem('ta-size')) || 21);
   const [carry, setCarry] = useState<string[] | null>(null);
   const [story, setStory] = useState(''),
@@ -163,24 +164,33 @@ function Rundown({
   const [day, setDay] = useState(ep.recording_date || '');
   const progress = readNotes(ep.notes).progress;
   const covered = progress?.covered ?? [];
-  const { history, topics, manual } = arrange(items, links, progress?.order ?? session ?? undefined);
+  const { history, topics, manual } = arrange(
+    items,
+    links,
+    progress?.order ?? session ?? undefined,
+    plan?.discussion.map((d) => d.id),
+  );
   const ordered = sorting
     ? draft.map((id) => topics.find((i) => i.id === id)).filter((i): i is ItemCard => !!i)
     : topics;
-  const common = { board, busy, run };
+  const common = { board, busy, run, producer };
   const drag = useRef<{ from: number; to: number } | null>(null);
   const [target, setTarget] = useState(-1);
-  const input = useRef<HTMLInputElement>(null);
+  useEffect(() => {
+    if (!reveal || !items.some((i) => i.id === reveal)) return;
+    document.getElementById('topic-' + reveal)?.scrollIntoView({ block: 'nearest' });
+    setReveal('');
+  }, [reveal, items]);
   useAwake(recording);
   useEffect(() => {
-    if (shared) {
-      setText(shared);
+    if (head !== 'episode') {
       setSession(null);
+      setCarry(null);
       setMenu(false);
       setSorting(false);
-      window.setTimeout(() => input.current?.focus(), 100);
     }
-  }, [shared]);
+    setActive('');
+  }, [head]);
   useEffect(() => {
     if (!sorting) return;
     if (draft.length !== topics.length || topics.some((i) => !draft.includes(i.id))) setSorting(false);
@@ -197,7 +207,6 @@ function Rundown({
     setSession(recording ? null : topics.map((t) => t.id));
     setActive('');
     setMenu(false);
-    setPicks(false);
     setSorting(false);
     window.scrollTo(0, 0);
   };
@@ -233,11 +242,25 @@ function Rundown({
   function segment(key: string, title: string, detail: ReactNode, item?: ItemCard, index?: number) {
     const open = active === key && !sorting;
     const done = covered.includes(key);
-    const discussion = index !== undefined && item;
+    const breakdown = item?.url ? breakdownFor(board, item.id) : undefined;
+    const state = breakdown?.response
+      ? 'Grok breakdown'
+      : !breakdown
+        ? ''
+        : producer.status === 'manual'
+          ? 'Ask Grok manually'
+          : producer.status === 'retry'
+            ? 'Retry Grok'
+            : producer.status === 'running'
+              ? 'Researching…'
+              : 'Queued';
     const n = index !== undefined ? index + 3 : key === 'quote' ? 1 : 2;
     return (
       <div
         key={key}
+        id={'topic-' + key}
+        role="listitem"
+        data-kind={whiteboard ? item?.source || 'Idea' : undefined}
         className={
           'rd-row' +
           (open ? ' is-open' : '') +
@@ -247,6 +270,7 @@ function Rundown({
         data-sort={index}
       >
         <div className="rd-line">
+          {!whiteboard && !recording && !sorting && <span className="rd-index">{String(n).padStart(2, '0')}</span>}
           {recording && (
             <button
               disabled={busy}
@@ -291,12 +315,30 @@ function Rundown({
             </button>
           )}
           <button className="rd-subject" disabled={sorting} aria-expanded={open} onClick={() => toggle(key)}>
-            {!discussion && !recording && (
-              <span className="rd-label">{n === 1 ? '01   Opening quote' : '02   History'}</span>
+            {whiteboard && item && (
+              <span className="rd-byline">
+                {item.url && <SourceMark name={item.source || ''} />}
+                {item.url
+                  ? item.source === 'X'
+                    ? 'Post'
+                    : item.source || 'Link'
+                  : isHistory(item)
+                    ? 'History'
+                    : 'Idea'}{' '}
+                · {item.added_by_name || 'Crew'}
+              </span>
             )}
             <span>{title}</span>
+            {whiteboard && state && <span className="rd-byline">{state} ›</span>}
+            {!whiteboard && !recording && !sorting && item?.url && (
+              <span className="rd-byline">
+                <SourceMark name={item.source || ''} />
+                {item.source === 'X' ? 'Post' : item.source || 'Link'}
+                {state && <span className={breakdown?.response ? 'rd-ready' : ''}> · {state}</span>}
+              </span>
+            )}
           </button>
-          {discussion && !recording && !sorting && (
+          {whiteboard && item && (
             <button
               className="rd-vote"
               aria-pressed={item.highlighted_by.includes(me.id)}
@@ -308,7 +350,7 @@ function Rundown({
               {item.highlight_count}/3
             </button>
           )}
-          {!discussion && !recording && !sorting && (
+          {!whiteboard && !recording && !sorting && (
             <button
               className="rd-chevron"
               aria-label={open ? 'Collapse ' + title : 'Expand ' + title}
@@ -342,12 +384,11 @@ function Rundown({
       </div>
     );
   }
-  const opener = recording
-    ? 'Opening quote'
-    : quote
-      ? '“' + quote.text.slice(0, 73) + (quote.text.length > 73 ? '…' : '') + '”'
-      : 'Choose a quote';
-  const historyTitle = history?.title ?? (recording ? 'History' : 'Add a historical story');
+  const words = quote?.text || plan?.quote?.text;
+  const opener =
+    recording || !words ? 'Opening quote' : '“' + words.slice(0, 73) + (words.length > 73 ? '…' : '') + '”';
+  const past = plan?.history;
+  const historyTitle = history?.title ?? past?.title ?? 'A moment in history';
   const openFinish = () => {
     setMenu(false);
     setCarry(items.filter((i) => !covered.includes(i.id)).map((i) => i.id));
@@ -376,7 +417,12 @@ function Rundown({
           <form
             onSubmit={async (e) => {
               e.preventDefault();
-              if (await run(() => changeEpisode(ep, { title: name.trim(), recording_date: day || null }), 'Saved')) {
+              if (
+                await run(
+                  () => changeEpisode(ep, { title: renameEpisode(ep.title, name), recording_date: day || null }),
+                  'Saved',
+                )
+              ) {
                 reloadEpisodes();
                 setMenu(false);
               }
@@ -405,18 +451,6 @@ function Rundown({
             </button>
           )}
           <button onClick={openFinish}>Finish episode</button>
-          <a href={href('episodes')}>Previous episodes</a>
-          <a href={href('home')}>Full prep room</a>
-          <a href={href('account')}>Account</a>
-          <details>
-            <summary>Share from iPhone</summary>
-            <p>
-              In Shortcuts, create “Add to True Adam”. Turn on Show in Share Sheet for URLs. URL Encode the Shortcut
-              Input. Add a URL action with <b>https://simualpha.com/#/share/</b> followed by the encoded result. Finish
-              with Open URLs. Tap Add on the site to save.
-            </p>
-          </details>
-          <button onClick={() => db.auth.signOut()}>Sign out</button>
         </>
       )}
     </div>
@@ -459,176 +493,252 @@ function Rundown({
     >
       <main className="rd-main">
         <header className="rd-head">
-          <span className="rd-word">{recording ? ep.title : 'TRUE ADAM'}</span>
-          <button className="rd-record" onClick={mode}>
-            {!recording && <MicIcon size={17} />}
-            {recording ? 'Back to prep' : 'Recording view'}
-          </button>
-          <button
-            className="rd-menu"
-            aria-expanded={menu}
-            aria-label="Menu"
-            onClick={() => {
-              setName(ep.title);
-              setDay(ep.recording_date ?? '');
-              setMenu(!menu);
-            }}
-          >
-            <MenuIcon size={21} />
-          </button>
-          {menu && (
+          <span className="rd-word">
+            {recording ? (
+              'Episode ' + number
+            ) : (
+              <>
+                <svg
+                  width="25"
+                  height="26"
+                  viewBox="0 0 25 26"
+                  fill="none"
+                  stroke="currentColor"
+                  strokeLinecap="round"
+                  strokeWidth="2.8"
+                  aria-hidden="true"
+                >
+                  <path d="M2 11v4m5-9v14M12 2v22m5-16v10m5-8v6" />
+                </svg>
+                True Adam
+              </>
+            )}
+          </span>
+          {head === 'episode' && (
             <>
-              <button className="rd-dismiss" aria-label="Dismiss menu" onClick={() => setMenu(false)} />
-              {extra}
+              <button className="rd-record" onClick={mode}>
+                {!recording && <MicIcon size={17} />}
+                {recording ? 'Back to prep' : 'Recording view'}
+              </button>
+              <button
+                className="rd-menu"
+                aria-expanded={menu}
+                aria-label="Menu"
+                onClick={() => {
+                  setName(ep.title);
+                  setDay(ep.recording_date ?? '');
+                  setMenu(!menu);
+                }}
+              >
+                <MenuIcon size={21} />
+              </button>
+              {menu && (
+                <>
+                  <button className="rd-dismiss" aria-label="Dismiss menu" onClick={() => setMenu(false)} />
+                  {extra}
+                </>
+              )}
             </>
           )}
         </header>
         {!recording && (
-          <>
-            <h1>{ep.title}</h1>
-            {ep.recording_date && <small className="rd-date">{formatDay(ep.recording_date)}</small>}
-            <form
-              className="rd-entry"
-              onSubmit={async (e) => {
-                e.preventDefault();
-                const value = text.trim();
-                if (!value) return;
-                if (await run(() => addEntry(board, value))) {
-                  setText('');
-                  setActive('');
-                  setSorting(false);
-                  if (shared) window.location.hash = '/';
-                }
-              }}
-            >
-              <input
-                ref={input}
-                value={text}
-                onChange={(e) => setText(e.target.value)}
-                aria-label="Link or topic"
-                placeholder="Paste a link or type a topic"
-                enterKeyHint="done"
-                readOnly={busy}
-              />
-              <button type="submit" className="rd-solid" disabled={busy || !text.trim()}>
-                Add
-              </button>
-            </form>
-          </>
+          <nav className="rd-tabs" aria-label="Main">
+            <a href="#/" aria-current={whiteboard ? 'page' : undefined}>
+              Whiteboard
+            </a>
+            <a href="#/episode" aria-current={head === 'episode' ? 'page' : undefined}>
+              Episode {number}
+            </a>
+            <a href="#/account" aria-current={head === 'account' ? 'page' : undefined}>
+              Account
+            </a>
+          </nav>
         )}
-        <section className="rd-list" aria-label="Episode rundown">
-          {!sorting && segment('quote', opener, <QuoteDetails {...common} recording={recording} />)}
-          {!sorting &&
-            segment(
-              history?.id ?? 'history',
-              historyTitle,
-              history ? (
-                <TopicDetails {...common} item={history} recording={recording} />
-              ) : recording ? (
-                <div className="rd-detail">No story selected.</div>
-              ) : (
-                <div className="rd-detail">
-                  <form
-                    onSubmit={async (e) => {
-                      e.preventDefault();
-                      if (await run(() => addEntry(board, story, true, body.trim()))) {
-                        setStory('');
-                        setBody('');
-                        setActive('');
-                      }
-                    }}
-                  >
-                    <input
-                      placeholder="Story title"
-                      aria-label="Story title"
-                      required
-                      value={story}
-                      onChange={(e) => setStory(e.target.value)}
-                    />
-                    <textarea
-                      placeholder="What happened? (optional)"
-                      aria-label="Story"
-                      rows={3}
-                      value={body}
-                      onChange={(e) => setBody(e.target.value)}
-                    />
-                    <button className="rd-solid" disabled={busy || !story.trim()}>
-                      Add story
-                    </button>
-                  </form>
-                  <button
-                    className="rd-action"
-                    disabled={busy}
-                    onClick={() =>
-                      run(
-                        () =>
-                          ask(
-                            ep.id,
-                            null,
-                            'Suggest a historical story for the opening. Add a note tagged history to the inbox with a source, a 60–90 second narrative and a question leading into our discussion.',
-                          ),
-                        'History request queued',
-                      )
-                    }
-                  >
-                    Ask Grok for a story
-                  </button>
+        {head === 'account' ? (
+          <div className="rd-account">
+            <Account />
+          </div>
+        ) : whiteboard ? (
+          <>
+            <div className="rd-hero">
+              <div className="rd-kicker">
+                Prep for Episode {number}
+                {ep.recording_date && <> · {formatDay(ep.recording_date)}</>}
+              </div>
+              <h1>Whiteboard</h1>
+            </div>
+            <LinkBox
+              {...common}
+              shared={shared}
+              onAdded={(id) => {
+                setActive('');
+                setReveal(id);
+              }}
+            />
+            <section aria-label="Whiteboard ideas">
+              <div className="rd-section">
+                <h2>{items.length === 1 ? '1 idea' : items.length + ' ideas'}</h2>
+                <a href="#/episode">View episode →</a>
+              </div>
+              {items.length ? (
+                <div className="rd-notes" role="list">
+                  {newest.map((item) => {
+                    const answer = breakdownFor(board, item.id);
+                    return segment(
+                      item.id,
+                      breakdownTitle(item, answer?.response),
+                      <TopicDetails {...common} item={item} recording={false} />,
+                      item,
+                    );
+                  })}
                 </div>
-              ),
+              ) : (
+                <div className="rd-blank">
+                  <svg
+                    width="70"
+                    height="56"
+                    viewBox="0 0 70 56"
+                    aria-hidden="true"
+                    stroke="currentColor"
+                    strokeWidth="1.6"
+                    strokeLinejoin="round"
+                    fill="none"
+                  >
+                    <path d="M6 10l35-5 6 38-35 6z" fill="#f9eab7" />
+                    <path d="M26 7l39 6-4 28-13 10-28-4z" fill="#e1eddf" />
+                    <path d="M48 51l2-12 11 2M31 20l22 3m-23 4 18 3" />
+                  </svg>
+                  <h3>What should we talk about?</h3>
+                  <p>Drop a link or an idea above. Everyone’s picks will show up here and in Episode {number}.</p>
+                </div>
+              )}
+            </section>
+          </>
+        ) : (
+          <>
+            {!recording && (
+              <>
+                <div className="rd-hero">
+                  <div className="rd-kicker">
+                    Next episode{ep.recording_date && <> · {formatDay(ep.recording_date)}</>}
+                  </div>
+                  <h1>Episode {number}</h1>
+                  {subtitle(ep.title) && <p>{subtitle(ep.title)}</p>}
+                </div>
+                <Organizer {...common} />
+              </>
             )}
-          {!recording && (
-            <div className="rd-section">
-              <h2>Discussion</h2>
-              {sorting ? (
-                <div className="rd-actions">
-                  <button onClick={() => setSorting(false)}>Cancel</button>
-                  {manual && (
-                    <button disabled={busy} onClick={() => saveOrder(true)}>
-                      By votes
+            <section className="rd-list" aria-label="Episode rundown">
+              {!recording && (
+                <div className="rd-section">
+                  <h2>Show order</h2>
+                  {topics.length > 1 && !progress && !sorting && (
+                    <button
+                      onClick={() => {
+                        setActive('');
+                        setDraft(topics.map((t) => t.id));
+                        setSorting(true);
+                      }}
+                    >
+                      {manual ? 'Manual order' : 'Reorder'}
                     </button>
                   )}
-                  <button disabled={busy} onClick={() => saveOrder(false)}>
-                    Save
-                  </button>
+                  {sorting && (
+                    <div className="rd-actions">
+                      <button onClick={() => setSorting(false)}>Cancel</button>
+                      {manual && (
+                        <button disabled={busy} onClick={() => saveOrder(true)}>
+                          By votes
+                        </button>
+                      )}
+                      <button disabled={busy} onClick={() => saveOrder(false)}>
+                        Save
+                      </button>
+                    </div>
+                  )}
                 </div>
-              ) : (
-                topics.length > 1 &&
-                !progress && (
-                  <button
-                    onClick={() => {
-                      setActive('');
-                      setDraft(topics.map((t) => t.id));
-                      setSorting(true);
-                    }}
-                  >
-                    {manual ? 'Manual order' : 'Reorder'}
-                  </button>
-                )
               )}
-            </div>
-          )}
-          {ordered.map((item, i) => {
-            const answer = board.asks.find((a) => a.item_id === item.id && a.response?.match(/^Title:\s*/i));
-            const title =
-              item.url && item.title.startsWith((item.source ?? '') + ' · ')
-                ? answer?.response
-                    ?.split('\n')[0]
-                    .replace(/^Title:\s*/i, '')
-                    .slice(0, 150) || item.title
-                : item.title;
-            return segment(item.id, title, <TopicDetails {...common} item={item} recording={recording} />, item, i);
-          })}
-          {!ordered.length && !recording && (
-            <p className="rd-muted">Add the first topic above or check Grok’s picks.</p>
-          )}
-        </section>
-        {!recording && !sorting && (
-          <aside>
-            <button className="rd-toggle" aria-expanded={picks} onClick={() => setPicks(!picks)}>
-              Grok’s picks <span>{picks ? '−' : '+'}</span>
-            </button>
-            {picks && <Picks producer={producer} {...common} onChange={refresh} />}
-          </aside>
+              <div role="list" className="rd-order">
+                {!sorting && segment('quote', opener, <QuoteDetails {...common} recording={recording} />)}
+                {!sorting &&
+                  segment(
+                    history?.id ?? 'history',
+                    historyTitle,
+                    history ? (
+                      <TopicDetails {...common} item={history} recording={recording} />
+                    ) : (
+                      <div className="rd-detail">
+                        {past ? (
+                          <>
+                            <small>Grok suggestion</small>
+                            <p>{past.text}</p>
+                            <Source url={past.url} />
+                          </>
+                        ) : (
+                          recording && 'No story selected.'
+                        )}
+                        {!recording && (
+                          <details open={!past}>
+                            <summary>{past ? 'Choose another story' : 'Add a story'}</summary>
+                            <form
+                              onSubmit={async (e) => {
+                                e.preventDefault();
+                                if (await run(() => addEntry(board, story, true, body.trim()))) {
+                                  setStory('');
+                                  setBody('');
+                                  setActive('');
+                                }
+                              }}
+                            >
+                              <input
+                                placeholder="Story title"
+                                aria-label="Story title"
+                                required
+                                value={story}
+                                onChange={(e) => setStory(e.target.value)}
+                              />
+                              <textarea
+                                placeholder="What happened? (optional)"
+                                aria-label="Story"
+                                rows={3}
+                                value={body}
+                                onChange={(e) => setBody(e.target.value)}
+                              />
+                              <button className="rd-solid" disabled={busy || !story.trim()}>
+                                Add story
+                              </button>
+                            </form>
+                          </details>
+                        )}
+                      </div>
+                    ),
+                  )}
+                {ordered.map((item, i) => {
+                  const answer = breakdownFor(board, item.id);
+                  const title =
+                    plan?.discussion.find((d) => d.id === item.id)?.title || breakdownTitle(item, answer?.response);
+                  return segment(
+                    item.id,
+                    title,
+                    <TopicDetails {...common} item={item} recording={recording} />,
+                    item,
+                    i,
+                  );
+                })}
+              </div>
+              {!ordered.length && !recording && (
+                <div className="rd-empty">
+                  <span className="rd-index">03</span>
+                  <span>
+                    Discussion topics
+                    <small>
+                      Add a link or topic on the <a href="#/">Whiteboard</a>.
+                    </small>
+                  </span>
+                </div>
+              )}
+            </section>
+          </>
         )}
       </main>
     </div>

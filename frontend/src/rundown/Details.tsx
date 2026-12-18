@@ -1,10 +1,10 @@
+import { Breakdown, BreakdownText } from './Breakdown';
 import { useState, type ReactNode } from 'react';
-import { useApp, href, useLoad } from '../lib';
+import { useApp, useLoad } from '../lib';
 import type { ItemCard, QuoteCard, ResearchRequest } from '../types';
 import { supabase as db } from '../supabase';
-import { ApplyGrokReply, BriefGrokButton } from '../components/GrokDesk';
-import { addEntry, ask, attach, detach, get, linkRequest, changeEpisode, type Board, type useProducer } from './data';
-import { safeUrl, isHistory } from './model';
+import { ask, detach, get, breakdownFor, isBreakdown, changeEpisode, type Board, type useProducer } from './data';
+import { safeUrl } from './model';
 
 export type Run = (task: () => Promise<unknown>, success?: string) => Promise<boolean>;
 type Common = { board: Board; run: Run; busy: boolean };
@@ -19,11 +19,11 @@ export function Source({ url, children }: { url?: string | null; children?: Reac
 export function Answer({ job }: { job: ResearchRequest }) {
   return (
     <div className="rd-answer">
-      <small>{job.request === linkRequest ? 'Link research' : job.request}</small>
+      <small>{isBreakdown(job) ? 'Grok breakdown' : job.request}</small>
       {job.response ? (
         <>
-          <p>{job.response}</p>
-          {job.sources.map((url, i) => (
+          {isBreakdown(job) ? <BreakdownText text={job.response} /> : <p>{job.response}</p>}
+          {(job.sources || []).map((url, i) => (
             <Source key={i} url={url} />
           ))}
         </>
@@ -49,14 +49,23 @@ export function Story({ item }: { item: ItemCard }) {
     </>
   );
 }
-export function TopicDetails({ board, item, run, busy, recording }: Common & { item: ItemCard; recording: boolean }) {
+export function TopicDetails({
+  board,
+  item,
+  run,
+  busy,
+  recording,
+  producer,
+}: Common & { item: ItemCard; recording: boolean; producer: ReturnType<typeof useProducer> }) {
   const { me, profiles } = useApp();
   const [mode, setMode] = useState<'note' | 'ask' | 'edit'>('note');
   const [note, setNote] = useState('');
   const [question, setQuestion] = useState('');
   const [title, setTitle] = useState(item.title);
   const [summary, setSummary] = useState(item.summary ?? '');
-  const jobs = board.asks.filter((j) => j.item_id === item.id);
+  const jobs = board.asks.filter((j) => j.item_id === item.id && (j.episode_id === board.ep.id || j.response));
+  const research = breakdownFor(board, item.id);
+  const starter = producer.plan?.discussion.find((d) => d.id === item.id)?.question;
   const notes = board.comments.filter((c) => c.item_id === item.id);
   const canEdit = item.added_by === me.id || me.role === 'producer';
   const input = mode === 'ask' ? question : mode === 'edit' ? title : note;
@@ -94,9 +103,16 @@ export function TopicDetails({ board, item, run, busy, recording }: Common & { i
             : ''}
         </small>
       )}
+      {starter && <p className="rd-question">{starter}</p>}
+      {producer.plan?.discussion.some((d) => d.id === item.id && d.title && d.title !== item.title) && !recording && (
+        <small>Original idea · {item.title}</small>
+      )}
       <Story item={item} />
+      {item.url && !recording && !research?.response && (
+        <Breakdown ep={board.ep} item={item} job={research} busy={busy} run={run} producer={producer} />
+      )}
       {jobs
-        .filter((j) => !recording || j.response)
+        .filter((j) => (isBreakdown(j) ? j.id === research?.id && j.response : !recording || j.response))
         .map((j) => (
           <Answer job={j} key={j.id} />
         ))}
@@ -110,6 +126,7 @@ export function TopicDetails({ board, item, run, busy, recording }: Common & { i
         !item.summary &&
         !item.talking_points.length &&
         !notes.length &&
+        !starter &&
         !jobs.some((j) => j.response) && <small>No notes yet</small>}
       {!recording && (
         <>
@@ -127,7 +144,7 @@ export function TopicDetails({ board, item, run, busy, recording }: Common & { i
             )}
             <button
               onClick={() =>
-                confirm('Remove from this episode? The original stays in the prep room.') &&
+                confirm('Remove this from the whiteboard and episode list?') &&
                 run(() => detach(board.ep.id, item.id), 'Removed from episode')
               }
               disabled={busy}
@@ -135,6 +152,9 @@ export function TopicDetails({ board, item, run, busy, recording }: Common & { i
               Remove
             </button>
           </div>
+          {mode === 'ask' && producer.status === 'manual' && (
+            <small>After queuing, use Organize with Grok in the Episode tab to include this question.</small>
+          )}
           <form
             onSubmit={(e) => {
               e.preventDefault();
@@ -168,8 +188,14 @@ export function TopicDetails({ board, item, run, busy, recording }: Common & { i
     </div>
   );
 }
-export function QuoteDetails({ board, run, busy, recording }: Common & { recording: boolean }) {
-  const [choose, setChoose] = useState(!board.quote);
+export function QuoteDetails({
+  board,
+  run,
+  busy,
+  recording,
+  producer,
+}: Common & { recording: boolean; producer: ReturnType<typeof useProducer> }) {
+  const [choose, setChoose] = useState(!board.quote && !producer.plan?.quote);
   const [text, setText] = useState(''),
     [author, setAuthor] = useState('');
   const bank = useLoad<QuoteCard[]>(
@@ -180,6 +206,7 @@ export function QuoteDetails({ board, run, busy, recording }: Common & { recordi
     [choose, recording],
   );
   const q = board.quote;
+  const pick = producer.plan?.quote;
   return (
     <div className="rd-detail">
       {q ? (
@@ -196,12 +223,18 @@ export function QuoteDetails({ board, run, busy, recording }: Common & { recordi
             <p key={i}>{v}</p>
           ))}
         </>
+      ) : pick ? (
+        <>
+          <p className="rd-quote">“{pick.text}”</p>
+          <small>{pick.author} · Grok suggestion</small>
+          <Source url={pick.url} />
+        </>
       ) : (
         <p>No opening quote selected.</p>
       )}
       {!recording && (
         <>
-          {q && (
+          {(q || pick) && (
             <button className="rd-action" onClick={() => setChoose(!choose)}>
               {choose ? 'Close picker' : 'Change quote'}
             </button>
@@ -272,7 +305,6 @@ export function QuoteDetails({ board, run, busy, recording }: Common & { recordi
                     “{c.text}” — {c.author}
                   </button>
                 ))}
-              <a href={href('quotes', board.ep.id)}>Full quote bank</a>
             </>
           )}
         </>
@@ -281,190 +313,6 @@ export function QuoteDetails({ board, run, busy, recording }: Common & { recordi
   );
 }
 
-export function Picks({
-  board,
-  run,
-  busy,
-  onChange,
-  producer,
-}: Common & { onChange: () => void; producer: ReturnType<typeof useProducer> }) {
-  const dbUser = useApp().me.id;
-  const [kind, setKind] = useState<'picks' | 'requests' | 'transfer'>('picks');
-  const list = useLoad<ItemCard[]>(
-    () =>
-      db
-        .from('item_cards')
-        .select('*')
-        .in('status', ['inbox', 'this_week'])
-        .eq('episode_ids', '{}')
-        .order('created_at', { ascending: false })
-        .limit(100),
-    [board.ep.id, producer.status],
-  );
-  const ideas = list.data ?? [];
-  const jobs = board.asks.filter((j) => !j.item_id);
-  const [question, setQuestion] = useState('');
-  const [others, setOthers] = useState(false);
-  const isPick = (i: ItemCard) => i.grok_pick || i.added_by_name === 'Grok' || i.added_by === null;
-  const visible = ideas.filter((i) => (others ? !isPick(i) : isPick(i)));
-  async function decide(item: ItemCard, accept: boolean) {
-    if (
-      await run(
-        async () => {
-          if (!accept)
-            return get(
-              db
-                .from('items')
-                .update({ status: 'archived' })
-                .eq('id', item.id)
-                .eq('status', item.status)
-                .select('id')
-                .single(),
-            );
-          if (item.quote && item.item_type === 'note') {
-            await get(
-              db.rpc('add_quote', {
-                quote: item.quote,
-                author: item.source || 'Unknown',
-                context: item.summary,
-                questions: item.talking_points,
-                source_url: item.url,
-                role: 'opener',
-                episode_id: board.ep.id,
-              }),
-            );
-            return get(db.from('items').update({ status: 'archived' }).eq('id', item.id));
-          }
-          await attach(board.ep.id, item.id);
-        },
-        accept ? 'Added to episode' : 'Passed',
-      )
-    )
-      list.reload();
-  }
-  return (
-    <div className="rd-picks">
-      {producer.status === 'running' && <p>Grok is researching…</p>}
-      {producer.status === 'retry' && <button onClick={producer.retry}>Research paused · Retry</button>}
-      {producer.status === 'manual' && (
-        <small>Use Grok tools to run a brief. Linked research goes to the crew queue.</small>
-      )}
-      <div className="rd-actions">
-        {(['picks', 'requests', 'transfer'] as const).map((k, i) => (
-          <button key={k} onClick={() => setKind(k)} aria-pressed={kind === k}>
-            {['Picks', 'Requests', 'Grok tools'][i]}
-          </button>
-        ))}
-      </div>
-      {kind === 'picks' && (
-        <>
-          {list.error && <p role="alert">{list.error}</p>}
-          {list.loading ? (
-            <p>Checking for picks…</p>
-          ) : visible.length === 0 ? (
-            <p>{others ? 'No other ideas yet.' : 'No new Grok picks yet.'}</p>
-          ) : (
-            visible.slice(0, others ? 25 : 5).map((i) => (
-              <div className="rd-pitch" key={i.id}>
-                <small>
-                  {i.quote && i.item_type === 'note' ? 'Opening quote' : isHistory(i) ? 'History' : 'Discussion'} ·{' '}
-                  {i.highlight_count} stars
-                </small>
-                <h3>{i.title}</h3>
-                <Story item={i} />
-                <div className="rd-actions">
-                  <button disabled={busy} className="rd-solid" onClick={() => decide(i, true)}>
-                    {i.quote && i.item_type === 'note' ? 'Use quote' : 'Add to episode'}
-                  </button>
-                  <button
-                    disabled={busy}
-                    aria-pressed={i.highlighted_by.includes(dbUser)}
-                    onClick={async () => {
-                      if (await run(() => toggleStar(i, dbUser))) list.reload();
-                    }}
-                  >
-                    ★ Vote
-                  </button>
-                  <button disabled={busy} onClick={() => decide(i, false)}>
-                    Pass
-                  </button>
-                </div>
-              </div>
-            ))
-          )}
-          <button className="rd-action" onClick={() => setOthers(!others)}>
-            {others ? 'Back to Grok’s picks' : 'Other saved ideas'}
-          </button>
-        </>
-      )}
-      {kind === 'requests' && (
-        <>
-          <form
-            onSubmit={async (e) => {
-              e.preventDefault();
-              if (await run(() => ask(board.ep.id, null, question.trim()), 'Queued for Grok')) setQuestion('');
-            }}
-          >
-            <input
-              aria-label="Request for Grok"
-              value={question}
-              onChange={(e) => setQuestion(e.target.value)}
-              placeholder="Ask about the episode…"
-            />
-            <button disabled={busy || !question.trim()} className="rd-solid">
-              Queue request
-            </button>
-          </form>
-          {jobs.map((j) => (
-            <div key={j.id}>
-              <Answer job={j} />
-              {j.response && (
-                <div className="rd-actions">
-                  <button
-                    disabled={busy}
-                    onClick={() => run(() => addEntry(board, j.request.slice(0, 110), false, j.response!))}
-                  >
-                    Add as topic
-                  </button>
-                  {!board.items.some(isHistory) && (
-                    <button
-                      disabled={busy}
-                      onClick={() =>
-                        run(() =>
-                          addEntry(
-                            board,
-                            j.response!.split(/[.!?\n]/)[0].slice(0, 100) || 'History',
-                            true,
-                            j.response!,
-                          ),
-                        )
-                      }
-                    >
-                      Use for history
-                    </button>
-                  )}
-                </div>
-              )}
-            </div>
-          ))}
-        </>
-      )}
-      {kind === 'transfer' && (
-        <>
-          <p>Copy the brief to Grok, then paste its reply. Suggestions stay here until you add them.</p>
-          <BriefGrokButton episodeId={board.ep.id} label="Copy brief" />
-          <ApplyGrokReply
-            episodeId={board.ep.id}
-            onApplied={() => {
-              list.reload();
-              onChange();
-            }}
-          />
-        </>
-      )}
-    </div>
-  );
-}
 export async function toggleStar(item: ItemCard, user: string) {
   return get(
     item.highlighted_by.includes(user)

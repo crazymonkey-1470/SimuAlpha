@@ -1,3 +1,4 @@
+import { episodeNumber, nextNumber } from './episodes.js';
 import type { Episode, ItemCard, ItemType } from '../types';
 
 export type Placement = { item_id: string; position: number | null; created_at: string };
@@ -24,21 +25,15 @@ export function readNotes(raw: string | null): { notes: string | null; progress:
 export function writeNotes(notes: string | null, progress: Progress | null) {
   return progress ? (notes ?? '') + marker + JSON.stringify(progress) + ' -->' : notes;
 }
-export function nextEpisode(episodes: Episode[], day: string) {
-  const plans = episodes
-    .filter((e) => e.status === 'planning')
-    .sort(
-      (a, b) =>
-        (a.recording_date ?? '9999').localeCompare(b.recording_date ?? '9999') ||
-        a.created_at.localeCompare(b.created_at) ||
-        a.id.localeCompare(b.id),
-    );
-  return plans.find((e) => e.recording_date && e.recording_date >= day) ?? plans.at(-1);
+export function nextEpisode(episodes: Episode[], number = nextNumber(episodes)) {
+  return episodes
+    .filter((e) => e.status === 'planning' && episodeNumber(e.title) === number)
+    .sort((a, b) => a.created_at.localeCompare(b.created_at) || a.id.localeCompare(b.id))[0];
 }
 export function isHistory(i: ItemCard) {
   return i.topics.includes('history') && i.item_type !== 'guest_idea' && i.item_type !== 'fun_fact';
 }
-export function arrange(items: ItemCard[], links: Placement[], frozen?: string[]) {
+export function arrange(items: ItemCard[], links: Placement[], frozen?: string[], proposed: string[] = []) {
   const pos = new Map(links.map((l) => [l.item_id, l]));
   const rank = (id: string) => pos.get(id)?.position ?? Infinity;
   const time = (i: ItemCard) => pos.get(i.id)?.created_at ?? i.created_at;
@@ -48,7 +43,14 @@ export function arrange(items: ItemCard[], links: Placement[], frozen?: string[]
   const history = sorted.find(isHistory);
   const topics = sorted.filter((i) => i !== history);
   const manual = topics.some((t) => Number.isFinite(rank(t.id)));
-  if (!manual) topics.sort((a, b) => b.highlight_count - a.highlight_count || byPosition(a, b));
+  const suggestion = new Map(proposed.map((id, i) => [id, i]));
+  if (!manual)
+    topics.sort(
+      (a, b) =>
+        b.highlight_count - a.highlight_count ||
+        (suggestion.get(a.id) ?? Infinity) - (suggestion.get(b.id) ?? Infinity) ||
+        byPosition(a, b),
+    );
   if (frozen) {
     const fixed = new Map(frozen.map((id, i) => [id, i]));
     topics.sort((a, b) => (fixed.get(a.id) ?? Infinity) - (fixed.get(b.id) ?? Infinity) || byPosition(a, b));
@@ -79,6 +81,14 @@ export function parseEntry(raw: string) {
   ];
   const site = networks.find(([rx]) => rx.test(host));
   const source = site?.[1] ?? host;
+  // Strip only sharing identifiers, keeping timestamps and the original content ID.
+  if (site)
+    for (const key of ['igsh', 'igshid', 'si', 'utm_source', 'utm_medium', 'utm_campaign'])
+      url.searchParams.delete(key);
+  if (source === 'X' && /\/status\/\d+/.test(url.pathname)) {
+    url.searchParams.delete('s');
+    url.searchParams.delete('t');
+  }
   const caption = text.replace(match, '').trim();
   const path = url.pathname.split('/').filter(Boolean);
   let tail = path.at(-1) ?? '';
@@ -97,10 +107,29 @@ export function parseEntry(raw: string) {
       ? 'Post by @' + path[0]
       : !site && slug.split(' ').length >= 3
         ? slug[0].toUpperCase() + slug.slice(1)
-        : source + (tail ? ' · ' + tail.slice(0, 32) : ''));
+        : source === 'YouTube'
+          ? path[0] === 'shorts'
+            ? 'YouTube Short'
+            : 'YouTube video'
+          : source === 'Instagram'
+            ? path[0] === 'reel'
+              ? 'Instagram Reel'
+              : 'Instagram post'
+            : source + (tail ? ' · ' + tail.slice(0, 32) : ''));
   return { title: title.slice(0, 240), item_type: site?.[2] ?? 'article', url: url.href, source, caption };
 }
-export function episodeTitle(previous?: Episode) {
-  const number = previous?.title.match(/^(.*?)(\d+)$/);
-  return number ? number[1] + (Number(number[2]) + 1) : 'Next episode';
+
+export function breakdownTitle(item: ItemCard, answer?: string | null) {
+  const auto =
+    item.source &&
+    (item.title.startsWith(item.source + ' · ') ||
+      /^(YouTube (Short|video)|Instagram (Reel|post)|Post by @\S+)$/.test(item.title));
+  return (
+    (auto &&
+      answer
+        ?.match(/^Title:\s*([^\n]+)/i)?.[1]
+        .trim()
+        .slice(0, 150)) ||
+    item.title
+  );
 }

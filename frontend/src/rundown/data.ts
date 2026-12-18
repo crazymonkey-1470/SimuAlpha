@@ -1,8 +1,10 @@
+import { brief, savedPlan } from './organize.js';
+import { episodeNumber, nextNumber } from './episodes.js';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { supabase as db, errorText } from '../supabase';
 import { today } from '../lib';
 import type { ItemCard, Episode, ResearchRequest, QuoteCard, Comment } from '../types';
-import { type Placement, type Progress, readNotes, writeNotes, nextEpisode, episodeTitle, parseEntry } from './model';
+import { type Placement, type Progress, readNotes, writeNotes, nextEpisode, parseEntry } from './model';
 
 export async function get<T>(query: PromiseLike<{ data: T; error: { message: string } | null }>) {
   const { data, error } = await query;
@@ -18,9 +20,7 @@ export type Board = {
   comments: Comment[];
 };
 async function load() {
-  const plans = (await get(db.from('episodes').select('*').eq('status', 'planning'))) as Episode[];
-  const ep = nextEpisode(plans, today());
-  if (!ep) return null;
+  const ep = await start();
   const [items, links, quote] = await Promise.all([
     get(db.from('item_cards').select('*').contains('episode_ids', [ep.id])) as Promise<ItemCard[]>,
     get(db.from('item_episodes').select('item_id,position,created_at').eq('episode_id', ep.id)) as Promise<Placement[]>,
@@ -124,9 +124,30 @@ export async function ask(ep: string, item: string | null, request: string) {
       .insert({ kind: item ? 'deep_research' : 'other', episode_id: ep, item_id: item, request }),
   );
 }
-export const linkRequest =
+export const previousRequest =
   'Read this link. Start with a short subject line prefixed “Title:”. Summarize it in two sentences, check the main claim against primary sources, give a counterpoint and two questions for the hosts. Cite sources. If inaccessible, say so and do not guess.';
-export async function addEntry(board: Board, text: string, history = false, summary?: string) {
+export const linkRequest =
+  'Start with “Title:” and a short spoken headline. Then use these headings on separate lines: Summary (two sentences), What to check (the main claim and one counterpoint), Ask the room (two short discussion questions). Cite primary sources. If you cannot access the post or video, say what is missing and ask for a caption or transcript. Never invent details.';
+export const isBreakdown = (j: ResearchRequest) => j.request === linkRequest || j.request === previousRequest;
+// A carried link can reuse its completed research, while a fresh request takes priority.
+export function breakdownFor(board: Board, itemId: string) {
+  const jobs = board.asks.filter((j) => j.item_id === itemId && isBreakdown(j));
+  return jobs.find((j) => j.episode_id === board.ep.id) ?? jobs.find((j) => j.status === 'done' && j.response);
+}
+export async function addEntry(
+  board: Board,
+  text: string,
+  history = false,
+  summary?: string,
+  onSaved?: (id: string) => void,
+) {
+  if ((text.match(/https?:\/\/[^\s<>]+/gi)?.length ?? 0) > 1)
+    throw Error('Add one link at a time so each gets its own breakdown.');
+  const current = await get(
+    db.from('episodes').select('id').eq('id', board.ep.id).eq('status', 'planning').maybeSingle(),
+  );
+  if (!current) throw Error('That episode has finished. Add this to the next episode.');
+
   const entry = parseEntry(text);
   const { caption, ...fields } = entry;
   if (!entry.url && board.items.some((t) => t.title.trim().toLowerCase() === text.trim().toLowerCase()))
@@ -142,16 +163,28 @@ export async function addEntry(board: Board, text: string, history = false, summ
   const id: string = duplicate ? result.error!.details : result.data;
   if (duplicate && history)
     throw Error('That link is already saved. Add a history title and put the link in the story.');
-  if (!(await attach(board.ep.id, id))) return 'Already on the list';
-  if (entry.url && !duplicate) {
-    if (!caption) void improveTitle(id, entry.url, entry.title);
+  const added = await attach(board.ep.id, id);
+  onSaved?.(id);
+  if (entry.url) {
+    if (duplicate) {
+      const jobs = (await get(
+        db
+          .from('research_requests')
+          .select('request,status,episode_id')
+          .eq('item_id', id)
+          .eq('episode_id', board.ep.id)
+          .neq('status', 'cancelled'),
+      )) as ResearchRequest[];
+      if (jobs.some(isBreakdown)) return added ? 'Added' : 'Already on the list';
+    }
+    if (!caption && !duplicate) void improveTitle(id, entry.url, entry.title);
     try {
       await ask(board.ep.id, id, linkRequest);
     } catch {
       return 'Link saved. Open the topic to retry research.';
     }
   }
-  return 'Added';
+  return added ? 'Added' : 'Already on the list';
 }
 async function improveTitle(id: string, url: string, title: string) {
   try {
@@ -182,27 +215,28 @@ async function improveTitle(id: string, url: string, title: string) {
     /* The URL and a readable fallback are already saved. */
   }
 }
-export async function start(previous?: Episode) {
-  const plans = (await get(db.from('episodes').select('*').eq('status', 'planning'))) as Episode[];
-  if (previous && !plans.some((p) => p.id === previous.id && p.updated_at === previous.updated_at))
+// One ID per episode, including the first visit from several phones at once.
+async function start(previous?: Episode) {
+  const episodes = (await get(db.from('episodes').select('*'))) as Episode[];
+  const current = nextNumber(episodes);
+  if (
+    previous &&
+    (episodeNumber(previous.title) !== current ||
+      !episodes.some((p) => p.id === previous.id && p.status === 'planning' && p.updated_at === previous.updated_at))
+  )
     throw Error('Episode changed. Review the updated list before finishing.');
-  const existing = nextEpisode(
-    plans.filter((e) => e.id !== previous?.id),
-    today(),
-  );
+  const number = current + (previous ? 1 : 0);
+  const existing = nextEpisode(episodes, number);
   if (existing) return existing;
-  const fields: Partial<Episode> = { title: episodeTitle(previous), quote_role: 'opener' };
-  // Use the same successor ID on retry, including when two hosts finish together.
-  if (previous) {
-    const bytes = new Uint8Array(
-      await crypto.subtle.digest('SHA-256', new TextEncoder().encode('true-adam-next:' + previous.id)),
-    );
-    bytes[6] = (bytes[6] & 15) | 80;
-    bytes[8] = (bytes[8] & 63) | 128;
-    fields.id = Array.from(bytes.slice(0, 16), (n) => n.toString(16).padStart(2, '0'))
-      .join('')
-      .replace(/^(........)(....)(....)(....)/, '$1-$2-$3-$4-');
-  }
+  const bytes = new Uint8Array(
+    await crypto.subtle.digest('SHA-256', new TextEncoder().encode('true-adam-rundown:' + number)),
+  );
+  bytes[6] = (bytes[6] & 15) | 80;
+  bytes[8] = (bytes[8] & 63) | 128;
+  const id = Array.from(bytes.slice(0, 16), (n) => n.toString(16).padStart(2, '0'))
+    .join('')
+    .replace(/^(........)(....)(....)(....)/, '$1-$2-$3-$4-');
+  const fields = { id, title: 'Episode ' + number, quote_role: 'opener' };
   const result = await db.from('episodes').insert(fields).select('*').single<Episode>();
   if (result.error?.code === '23505' && fields.id)
     return (await get(db.from('episodes').select('*').eq('id', fields.id).eq('status', 'planning').single<Episode>()))!;
@@ -254,41 +288,46 @@ export async function finish(board: Board, carry: string[]) {
     recording_date: ep.recording_date || today(),
     notes: readNotes(ep.notes).notes,
     quote_role: 'opener',
-    ...(ep.title === 'Next episode' ? { title: 'Episode · ' + (ep.recording_date || today()) } : {}),
   });
 }
 
-export function useProducer(board: Board | undefined | null, refresh: () => Promise<void>) {
-  const [status, setStatus] = useState<'manual' | 'ready' | 'running' | 'retry'>('manual');
+export function useProducer(board: Board, refresh: () => Promise<void>, paused: boolean) {
+  const [status, setStatus] = useState<'checking' | 'manual' | 'ready' | 'running' | 'retry'>('checking');
   const tried = useRef('');
-  const id = board?.ep.id;
-  const pending =
-    board?.asks
-      .filter((a) => a.status === 'open' && a.episode_id === id)
-      .map((a) => a.id)
-      .join(',') || '';
+  const id = board.ep.id;
+  const input = brief(board.ep, board.items, board.asks);
+  const plan = savedPlan(
+    board.asks.filter((a) => a.episode_id === id),
+    input,
+  );
+  const pending = input.research
+    .map((a: { id: string }) => a.id)
+    .sort()
+    .join(',');
+  const key = !paused && input.ideas.length && (!plan || pending) ? id + ':' + input.revision + ':' + pending : '';
   useEffect(() => {
     let live = true;
     fetch('./api/grok', { cache: 'no-store' })
       .then(async (res) => {
         if (res.ok && res.headers.get('content-type')?.includes('application/json')) {
           const enabled = (await res.json()).enabled;
-          if (enabled && live) setStatus('ready');
+          if (live) setStatus(enabled ? 'ready' : 'manual');
+        } else if (live) {
+          setStatus('manual');
         }
       })
-      .catch(() => {});
+      .catch(() => {
+        if (live) setStatus('manual');
+      });
     return () => {
       live = false;
     };
   }, []);
-  const day = today();
   useEffect(() => {
-    if (!id || status !== 'ready') return;
-    const key = id + ':' + day + ':' + pending;
-    if (tried.current === key) return;
-    tried.current = key;
-    setStatus('running');
-    (async () => {
+    if (!key || status !== 'ready' || tried.current === key) return;
+    const timer = window.setTimeout(async () => {
+      tried.current = key;
+      setStatus('running');
       try {
         const {
           data: { session },
@@ -306,15 +345,22 @@ export function useProducer(board: Board | undefined | null, refresh: () => Prom
         });
         if (!result.ok) throw Error();
         const report = await result.json();
-        if (report.saved) await refresh();
+        if (!report.enabled) {
+          setStatus('manual');
+          return;
+        }
+        if (report.refresh) await refresh();
         setStatus(report.failed ? 'retry' : 'ready');
       } catch {
         setStatus('retry');
       }
-    })();
-  }, [id, pending, status, day, refresh]);
+    }, 1800);
+    return () => window.clearTimeout(timer);
+  }, [id, key, status, refresh]);
   return {
     status,
+    plan,
+    input,
     retry: () => {
       tried.current = '';
       setStatus('ready');

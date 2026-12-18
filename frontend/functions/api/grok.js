@@ -1,7 +1,7 @@
 import { crew } from '../crew.js';
-import { instructions, suggestionsOnly } from '../../src/rundown/pitches.js';
+import { brief, instructions, readReply, planLabel, planRow, savedPlan } from '../../src/rundown/organize.js';
 
-// Optional, invocation by an active crew member only. No scheduled privileged database access.
+// All data is read and written with the requesting crew member's existing permissions.
 export async function onRequestPost({ request, env }) {
   if (!env.XAI_API_KEY) return Response.json({ enabled: false });
   const db = await crew(request);
@@ -9,80 +9,68 @@ export async function onRequestPost({ request, env }) {
   try {
     const { episode } = await request.json();
     if (!/^[a-f0-9-]{36}$/.test(episode)) return new Response(null, { status: 400 });
-    const [plans, queue, recent] = await Promise.all([
-      db('episodes?id=eq.' + episode + '&status=eq.planning&select=id,quote_id'),
-      db('research_queue?status=eq.open&episode_id=eq.' + episode + '&select=id,request,item_title,item_url&limit=5'),
-      db('items?grok_pick=eq.true&select=created_at,title,item_type,quote&order=created_at.desc&limit=30'),
+    const episodePath = 'episodes?id=eq.' + episode + '&status=eq.planning&select=id,title,quote_id';
+    const itemsPath = 'item_cards?episode_ids=cs.{' + episode + '}&select=id,title,url,summary,topics';
+    const jobsPath =
+      'research_requests?status=eq.open&episode_id=eq.' +
+      episode +
+      '&select=id,item_id,request,status,episode_id&order=created_at.asc';
+    const [episodes, items, jobs, plans] = await Promise.all([
+      db(episodePath),
+      db(itemsPath),
+      db(jobsPath),
+      db(
+        'research_requests?episode_id=eq.' +
+          episode +
+          '&request=eq.' +
+          encodeURIComponent(planLabel) +
+          '&select=request,status,response,item_id&order=created_at.desc&limit=8',
+      ),
     ]);
-    if (!plans.length) return new Response(null, { status: 409 });
-    const picks = !recent.some((i) => Date.now() - Date.parse(i.created_at) < 86400000);
-    if (!picks && !queue.length) return Response.json({ enabled: true });
-    const brief = await db('rpc/grok_brief', { episode });
-    const openers =
-      picks && !recent.some((i) => i.item_type === 'note' && Date.now() - Date.parse(i.created_at) < 604800000);
-    const input = {
-      date: brief.today,
-      requestPicks: picks,
-      requestOpeners: openers,
-      research: queue,
-      discussion: brief.episode?.items?.map((i) => ({ title: i.title, stars: i.stars })),
-      recent: recent.map((i) => i.title),
-      news: picks ? JSON.stringify(brief.news ?? []).slice(0, 16000) : undefined,
-    };
+    if (!episodes.length) return new Response(null, { status: 409 });
+    const input = brief(episodes[0], items, jobs);
+    input.research = input.research.slice(0, 5);
+    const existing = savedPlan(plans, input);
+    if (!items.length || (existing && !input.research.length)) return Response.json({ enabled: true, refresh: true });
     const response = await fetch('https://api.x.ai/v1/responses', {
       method: 'POST',
+      redirect: 'error',
       headers: { Authorization: 'Bearer ' + env.XAI_API_KEY, 'content-type': 'application/json' },
       body: JSON.stringify({
         model: env.XAI_MODEL || 'grok-4.7',
         store: false,
-        tools: [{ type: 'web_search' }, { type: 'x_search' }],
+        tools: [
+          { type: 'web_search' },
+          { type: 'x_search', enable_video_understanding: true, enable_image_understanding: true },
+        ],
         input: [
-          {
-            role: 'system',
-            content:
-              instructions +
-              ' Return only JSON in this format: {"items":[{"title":"","url":"","source":"","summary":"","talking_points":[],"topics":[],"type":"article"}],"research":[{"id":"","answer":"","sources":[]}],"quote":{"text":"","author":"","source":"","source_url":""}}. Omit unrequested sections.',
-          },
+          { role: 'system', content: instructions },
           { role: 'user', content: JSON.stringify(input) },
         ],
       }),
     });
     if (!response.ok) throw Error('Model unavailable');
     const result = await response.json();
-    const text = result.output.flatMap((i) => i.content || []).find((c) => c.type === 'output_text')?.text || '';
-    const reply = suggestionsOnly(JSON.parse(text.slice(text.indexOf('{'), text.lastIndexOf('}') + 1)));
-    // Model output may only propose inbox items and answer the requests actually fetched.
-    const safeLink = (s) => typeof s === 'string' && /^https?:\/\/[^\s]+$/i.test(s);
-    const items = picks
-      ? reply.items
-          .filter((i) => safeLink(i.url) && !recent.some((r) => r.title === i.title))
-          .slice(0, 5)
-          .map((i) => ({
-            title: i.title.slice(0, 200),
-            url: i.url,
-            source: i.source,
-            summary: i.summary,
-            talking_points: i.talking_points,
-            quote: i.quote,
-            topics: i.topics?.includes('history') ? ['history'] : [],
-            type: i.type === 'note' ? 'note' : 'article',
-            status: 'inbox',
-            attach: false,
-          }))
-      : [];
-    const pending = await db('research_queue?episode_id=eq.' + episode + '&status=eq.open&select=id');
-    const research = (reply.research ?? [])
-      .filter(
-        (a) => pending.some((j) => j.id === a.id) && queue.some((j) => j.id === a.id) && typeof a.answer === 'string',
-      )
-      .map((a) => ({ id: a.id, answer: a.answer, sources: (a.sources || []).filter(safeLink) }));
-    const report = await db('rpc/apply_grok_reply', { episode, reply: { items, research } });
-    return Response.json({ enabled: true, saved: report.saved, failed: report.failed });
+    const text = result.output
+      .flatMap((i) => i.content || [])
+      .filter((c) => c.type === 'output_text')
+      .map((c) => c.text)
+      .join('');
+    const { plan, research } = readReply(text, input);
+    const [current, now, pending] = await Promise.all([db(episodePath), db(itemsPath), db(jobsPath)]);
+    if (!current.length) return new Response(null, { status: 409 });
+    const latest = brief(current[0], now, pending);
+    const answers = research.filter((a) => latest.research.some((j) => j.id === a.id));
+    const report = answers.length ? await db('rpc/apply_grok_reply', { episode, reply: { research: answers } }) : {};
+    if (!existing && latest.revision === input.revision) await db('research_requests', planRow(episode, plan, 'Grok'));
+    const missing = input.research.some(
+      (j) => latest.research.some((p) => p.id === j.id) && !answers.some((a) => a.id === j.id),
+    );
+    return Response.json({ enabled: true, refresh: true, failed: report.failed || Number(missing) });
   } catch {
     return Response.json({ error: 'Research still queued' }, { status: 502 });
   }
 }
-
 export function onRequestGet({ env }) {
   return Response.json({ enabled: !!env.XAI_API_KEY }, { headers: { 'cache-control': 'no-store' } });
 }
